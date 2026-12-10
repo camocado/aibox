@@ -142,10 +142,24 @@ elif [[ "$credentials_explicit" == true ]]; then
   echo "Error: no credentials configuration: $credentials_file" >&2
   exit 1
 fi
+identity_args=()
+if [[ -f "$envs_dir/02-git-identity.yaml" ]]; then
+  if ! git_user_name="$(git config --get user.name)" || [[ -z "$git_user_name" ]]; then
+    echo "Error: set Git user.name on the host before launching." >&2
+    exit 1
+  fi
+  if ! git_user_email="$(git config --get user.email)" || [[ -z "$git_user_email" ]]; then
+    echo "Error: set Git user.email on the host before launching." >&2
+    exit 1
+  fi
+  identity_args=(--env-arg "git_user_name=$git_user_name" --env-arg "git_user_email=$git_user_email")
+fi
+
 exec sbx env run \
   "${shared_envs[@]}" \
   "$agent_file" \
   --env-arg workspace="$PWD" \
+  ${identity_args[@]+"${identity_args[@]}"} \
   "$@"
 EOF
 
