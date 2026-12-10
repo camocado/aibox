@@ -1,7 +1,7 @@
 schemaVersion: '1'
 
-agent: sbx-kit-codex
+agent: codex
 
 kits:
-  - docker.io/docker/sbx-kit-codex:0.155.1
+  - docker.io/sbx/codex:latest
   - ../../kits/skills-codex

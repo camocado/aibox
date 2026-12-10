@@ -48,124 +48,50 @@ specific to any one project.
   means adding one more `sbxenv.<agent>.yaml` file to `envs/` — nothing
   else here changes, and `aibox` picks it up immediately, no reinstall
   needed.
-- **Which Doppler project/config to read from is passed in per call, or
-  read from a per-user default file** — never hardcoded here. See Usage
-  and Defaults below.
+- Pass the Doppler project and config on each launch. See Usage below.
 
 ## Layout
 
-```
-sbx/
-├── envs/
-│   ├── sbxenv.yaml          # shared base
-│   ├── sbxenv.claude.yaml   # agent: claude
-│   └── sbxenv.codex.yaml    # agent: codex
-├── config.example.yaml      # template for your own ~/.config/aibox/config.yaml
-└── install.sh
-```
-
-- `envs/sbxenv.yaml` — the shared base, parameterized via a required
-  `args:` block: `workspace`, `doppler_project`, `doppler_config`. None
-  of them have defaults; all three must be supplied on every call, or
-  `sbx` refuses to run.
-
-  It declares the sandboxed agent's GitHub token as a `github` service
-  secret, resolved via `doppler secrets get GH_TOKEN --plain -p
-  ${{ env.args.doppler_project }} -c ${{ env.args.doppler_config }}`.
-  This runs on the host through the host's authenticated Doppler CLI
-  session — the raw token value never enters the sandbox. Verified live:
-  the sandbox only ever sees a proxy-managed sentinel value; the real
-  credential is injected by `sbx`'s host-side proxy only on outbound
-  requests to GitHub's own hosts.
-- `envs/sbxenv.claude.yaml` / `envs/sbxenv.codex.yaml` — one-line overlays
-  that pick the agent (`agent: claude` / `agent: codex`). `sbx env run`
-  deep-merges whichever overlay `aibox` names after the base file, later
-  file winning (docker-compose `-f` semantics).
-- `install.sh` — (re)generates the `aibox` launcher below, pointed at an
-  envs directory (default `envs/`, or a path passed as its argument — see
-  Setup). Re-run it any time that directory moves or is cloned to a new
-  path (it resolves the absolute path at run time and bakes it into the
-  generated command). Adding a new `sbxenv.<agent>.yaml` file to that
-  directory does **not** require re-running this — `aibox` looks up
-  overlay files by name at call time, not at install time.
+- `envs/00-base.yaml` defines the workspace and shared kits.
+- `envs/01-mcp.yaml` declares shared MCP servers.
+- `envs/credentials/doppler.yaml` tells the host-side proxy how to fetch the GitHub token.
+- `envs/agents/` contains the Claude and Codex overlays.
+- `install.sh` generates the `aibox` launcher with the absolute path to the environment directory.
 
 ## How it works
 
-`aibox <agent> --doppler-project <project> --doppler-config <config>`:
-1. Checks `sbxenv.<agent>.yaml` exists in the envs directory baked in at
-   install time; errors with the list of agents that actually have an
-   overlay file if not.
-2. Reads the directory it was **called from** (`$PWD`) and passes it as
-   `--env-arg workspace=$PWD`, so the sandbox mounts whatever project
-   you're currently standing in — the envs directory's own location
-   never matters for that part.
-3. For whichever of `--doppler-project`/`--doppler-config` wasn't passed
-   as a flag, falls back to `${XDG_CONFIG_HOME:-$HOME/.config}/aibox/config.yaml`
-   if it exists (see Defaults). Errors immediately if either is still
-   unset after that — there is no hardcoded default anywhere in this
-   repo, by design, so this repo's history never records which
-   project/config any particular caller happened to use.
-4. Runs `sbx env run <envs-dir>/sbxenv.yaml <envs-dir>/sbxenv.<agent>.yaml`
-   with those args.
+The launcher looks up `agents/<agent>.yaml` in the installed environment directory and passes the current directory as `workspace`. It forwards additional options to `sbx env run`.
 
 ## Setup
 
-```
+Authenticate the Doppler CLI on the host. Docker uses it to resolve `GH_TOKEN` for the sandbox proxy.
+
+```bash
 ./install.sh
-./install.sh --envs-dir /path/to/envs
-./install.sh --doppler-project <project> --doppler-config <config>
-./install.sh --envs-dir /path/to/envs --doppler-project <project> --doppler-config <config>
 ```
 
-Installs `aibox` into `~/.local/bin` (already expected to be on `PATH`).
-`--envs-dir` defaults to `envs/` next to this script; errors immediately
-if that directory doesn't exist or doesn't contain an `sbxenv.yaml`.
-
-`--doppler-project`/`--doppler-config` are optional, but if you pass
-one you must pass both — install.sh writes them straight to
-`${XDG_CONFIG_HOME:-$HOME/.config}/aibox/config.yaml` for you (see
-Defaults below), so you don't have to copy `config.example.yaml` and
-edit it by hand. Skip both flags to install `aibox` without touching
-that file.
+The installer writes `aibox` to `~/.local/bin`. Use `--envs-dir /path/to/envs` to point it at a different environment directory. Rerun the installer if that directory moves.
 
 ## Usage
 
-From inside any project directory:
+Run from the project you want to mount and pass the Doppler project and config for that sandbox:
 
-```
-aibox claude --doppler-project <project> --doppler-config <config>
-aibox codex  --doppler-project <project> --doppler-config <config>
-```
-
-Mounts `$PWD` as the sandbox's workspace and fetches the GitHub token
-from the given Doppler project/config. Omitting the agent, naming one
-with no matching `sbxenv.<agent>.yaml`, or omitting either Doppler value
-(as a flag *and* having no default file to fall back to — see below)
-all fail fast with a usage error instead of silently falling back to
-anything.
-
-## Defaults
-
-To avoid typing `--doppler-project`/`--doppler-config` on every call,
-either pass them to `install.sh` once (see Setup — it writes the file
-for you), or create
-`${XDG_CONFIG_HOME:-$HOME/.config}/aibox/config.yaml` yourself, e.g. by
-copying `config.example.yaml` and filling in your own values:
-
-```yaml
-doppler_project: your-doppler-project
-doppler_config: your-doppler-config
+```bash
+aibox claude --env-arg doppler_project=my-project --env-arg doppler_config=dev
+aibox codex --env-arg doppler_project=my-project --env-arg doppler_config=dev
 ```
 
-That path is **outside any git repo** — intentionally. It's per-user,
-per-machine state, the same category as the subscription auth and
-skills below, not something this (or any) repo's history should carry.
+The Doppler secret name defaults to `GH_TOKEN`. To select another secret, add `--env-arg doppler_secret=GH_TOKEN_WORK`.
 
-Precedence is per-key, not all-or-nothing: a flag always wins for that
-one value; whichever value has no flag falls back to this file; if a
-value is still unset after both, `aibox` errors rather than guessing.
-So `aibox claude --doppler-project other-project` uses `other-project`
-but still reads `doppler_config` from the file, for example.
+The launcher defaults to Doppler. To use Infisical, authenticate its CLI on the host and pass `--credentials infisical` immediately after the agent name:
+
+```bash
+aibox codex --credentials infisical --env-arg project-id=my-project-id --env-arg env=dev
+```
+
+Infisical defaults to the root folder and the secret name `GH_TOKEN`. Override those with `--env-arg path=/github` and `--env-arg gh-token-name=GH_TOKEN_WORK`.
+
+The launcher loads the top-level environment YAMLs, the selected credentials YAML, and then the agent overlay. Docker applies changes to the secret source when creating a sandbox. Use a distinct `--name` if you want to keep sandboxes for both providers.
 
 ## Subscription auth and skills
 
