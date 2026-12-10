@@ -1,7 +1,7 @@
 schemaVersion: '1'
 
-agent: sbx-kit-claude
+agent: claude
 
 kits:
-  - docker.io/docker/sbx-kit-claude:2.1.267
+  - docker.io/sbx/claude:latest
   - ../../kits/skills-claude

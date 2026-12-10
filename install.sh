@@ -3,21 +3,11 @@ set -euo pipefail
 
 sbx_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 envs_dir="$sbx_dir/envs"
-doppler_project=""
-doppler_config=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --envs-dir)
       envs_dir="$2"
-      shift 2
-      ;;
-    --doppler-project)
-      doppler_project="$2"
-      shift 2
-      ;;
-    --doppler-config)
-      doppler_config="$2"
       shift 2
       ;;
     *)
@@ -45,13 +35,6 @@ if [[ ! -d "$envs_dir/agents" ]]; then
   exit 1
 fi
 
-# Validate Doppler defaults
-if [[ ( -n "$doppler_project" && -z "$doppler_config" ) ||
-      ( -z "$doppler_project" && -n "$doppler_config" ) ]]; then
-  echo "Error: pass both --doppler-project and --doppler-config, or neither" >&2
-  exit 1
-fi
-
 # Generate launcher
 bin_dir="$HOME/.local/bin"
 mkdir -p "$bin_dir"
@@ -72,8 +55,6 @@ envs_dir=$quoted_envs_dir
 EOF
 
 cat >> "$target" <<'EOF'
-
-config_file="${XDG_CONFIG_HOME:-$HOME/.config}/aibox/config.yaml"
 
 # Discover available agents
 available_agents() {
@@ -97,8 +78,7 @@ available_agents() {
 }
 
 usage() {
-  echo "Usage: $(basename "$0") <agent> [--doppler-project <project>] [--doppler-config <config>] [sbx env run args...]" >&2
-  echo "Falls back to $config_file for Doppler defaults." >&2
+  echo "Usage: $(basename "$0") <agent> [--credentials doppler|infisical] [sbx env run args...]" >&2
   echo "Available agents: $(available_agents)" >&2
 }
 
@@ -120,46 +100,20 @@ if [[ ! -f "$agent_file" ]]; then
   exit 1
 fi
 
-# Parse Doppler arguments
-doppler_project=""
-doppler_config=""
-
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --doppler-project)
-      doppler_project="$2"
-      shift 2
-      ;;
-    --doppler-config)
-      doppler_config="$2"
+credential_provider=doppler
+credentials_explicit=false
+if [[ "${1:-}" == --credentials ]]; then
+  credentials_explicit=true
+  case "${2:-}" in
+    doppler|infisical)
+      credential_provider="$2"
       shift 2
       ;;
     *)
-      break
+      echo "Error: --credentials expects doppler or infisical." >&2
+      exit 1
       ;;
   esac
-done
-
-# Read per-user defaults
-config_value() {
-  local key="$1"
-
-  [[ -f "$config_file" ]] || return 0
-
-  awk -F': *' -v k="$key" \
-    '$1==k {print $2; exit}' "$config_file"
-}
-
-[[ -n "$doppler_project" ]] ||
-  doppler_project="$(config_value doppler_project)"
-
-[[ -n "$doppler_config" ]] ||
-  doppler_config="$(config_value doppler_config)"
-
-if [[ -z "$doppler_project" || -z "$doppler_config" ]]; then
-  echo "Error: Doppler project and config are required." >&2
-  usage
-  exit 1
 fi
 
 # Discover shared environment files
@@ -180,13 +134,32 @@ if [[ ${#shared_envs[@]} -eq 0 ]]; then
   exit 1
 fi
 
-# Load shared environments first, agent overlay last
+# Load shared environments first, then the selected credentials, then the agent.
+credentials_file="$envs_dir/credentials/$credential_provider.yaml"
+if [[ -f "$credentials_file" ]]; then
+  shared_envs+=("$credentials_file")
+elif [[ "$credentials_explicit" == true ]]; then
+  echo "Error: no credentials configuration: $credentials_file" >&2
+  exit 1
+fi
+identity_args=()
+if [[ -f "$envs_dir/02-git-identity.yaml" ]]; then
+  if ! git_user_name="$(git config --get user.name)" || [[ -z "$git_user_name" ]]; then
+    echo "Error: set Git user.name on the host before launching." >&2
+    exit 1
+  fi
+  if ! git_user_email="$(git config --get user.email)" || [[ -z "$git_user_email" ]]; then
+    echo "Error: set Git user.email on the host before launching." >&2
+    exit 1
+  fi
+  identity_args=(--env-arg "git_user_name=$git_user_name" --env-arg "git_user_email=$git_user_email")
+fi
+
 exec sbx env run \
   "${shared_envs[@]}" \
   "$agent_file" \
   --env-arg workspace="$PWD" \
-  --env-arg doppler_project="$doppler_project" \
-  --env-arg doppler_config="$doppler_config" \
+  ${identity_args[@]+"${identity_args[@]}"} \
   "$@"
 EOF
 
@@ -195,18 +168,3 @@ chmod +x "$target"
 echo "Installed $target"
 echo "Environment directory: $envs_dir"
 echo "Agents: $(find "$envs_dir/agents" -maxdepth 1 -type f -name '*.yaml' -exec basename {} .yaml \; | sort | tr '\n' ' ')"
-
-# Optionally save Doppler defaults
-if [[ -n "$doppler_project" ]]; then
-  config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/aibox"
-  mkdir -p "$config_dir"
-
-  cat > "$config_dir/config.yaml" <<CFG
-doppler_project: $doppler_project
-doppler_config: $doppler_config
-CFG
-
-  chmod 600 "$config_dir/config.yaml"
-  echo "Wrote $config_dir/config.yaml"
-fi
-# test
